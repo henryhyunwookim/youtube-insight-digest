@@ -5,7 +5,6 @@
 [![Gmail API OAuth 2.0](https://img.shields.io/badge/Gmail-OAuth%202.0-red.svg)](https://developers.google.com/gmail/api)
 [![Cloud Native](https://img.shields.io/badge/Architecture-Cloud--Native%20Multi--PC-blueviolet.svg)](https://cloud.google.com/)
 [![Google Cloud Run](https://img.shields.io/badge/Google%20Cloud-Run%20%26%20Scheduler-4285F4.svg)](https://cloud.google.com/run)
-[![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 An automated intelligence system that monitors premier YouTube technical and startup channels (**AI Engineer**, **LangChain**, **SuperDataScience**, **AWS Developers**, **How I AI**, **Y Combinator**), extracts video transcripts and metadata, synthesizes crystal-clear, self-contained executive briefings using **Google Gemini**, and dispatches a responsive HTML digest to your **Gmail** every day at **12:00 PM Japan Standard Time (JST)**.
 
@@ -67,6 +66,7 @@ This repository is architected for zero-setup execution across multiple workstat
 
 ## 🌟 Key Highlights
 
+- **YouTube Shorts Excluded**: Scheduled and local digests, including forced reprocessing, exclude videos identified as YouTube Shorts before transcript fetching or summarization. Brief regular videos remain eligible by default; the separate maximum-duration limit still applies. Videos whose classification cannot be verified (for example, during YouTube throttling or consent redirects) are deferred without being marked processed and can be retried within the lookback window. Scan logs report excluded Shorts and deferred videos separately.
 - **Dynamic Zero-Downtime Channel Sync**: Channels can be added, disabled, or updated dynamically in Google Cloud Storage. Cloud Run picks up changes immediately without needing container rebuilds or redeployments.
 - **Crystal-Clear, Context-Rich Briefings**: Unlike generic summaries that produce cryptic bullet points, the Gemini intelligence engine explains the *problem context*, *how the solution works*, and *concrete findings* so you fully grasp the lessons without watching the video.
 - **Multi-PC Portability**: Any machine with `gcloud auth login` can run the pipeline immediately with zero local `.env`, `credentials.json`, or `token.json` files.
@@ -93,7 +93,8 @@ flowchart TD
     GMAIL_AUTH --> CLOUD_SYNC["Load State & Dynamic Channels from GCS<br/>(GCS: state.json & channels.json)"]
     CLOUD_SYNC --> SCAN_CHANNELS["Scan YouTube Channels<br/>(Dynamic GCS Registry + RSS + Scraper Fallback)"]
 
-    SCAN_CHANNELS --> EXTRACT_TRANSCRIPT["Extract Multi-Language Transcripts<br/>(youtube-transcript-api)"]
+    SCAN_CHANNELS --> FILTER_SHORTS["Exclude YouTube Shorts<br/>Defer Unverified Videos"]
+    FILTER_SHORTS --> EXTRACT_TRANSCRIPT["Extract Multi-Language Transcripts<br/>(youtube-transcript-api)"]
     EXTRACT_TRANSCRIPT --> GEMINI_SYNTH["Synthesize Clear Briefings with Gemini<br/>(Context + Deep Takeaways + Actionable Advice)"]
 
     GEMINI_SYNTH --> DISPATCH_DECISION{"Execution Mode"}
@@ -110,6 +111,11 @@ flowchart TD
 
 ## 🏛️ Technical & Architectural Decisions
 
+- **YouTube Classification for Shorts Filtering**:
+  - *Decision*: Filter eligible RSS and web-fallback candidates using explicit Shorts metadata or a bounded lookup of `/shorts/{video_id}`. A regular video must redirect to its own watch page and provide matching page metadata; HTTP 200 alone does not establish its type.
+  - *Rationale*: Duration and title keywords cannot reliably distinguish a Short from a brief regular video. Filtering before transcript extraction and Gemini summarization avoids spending work on excluded uploads.
+  - *Trade-off*: Classification adds YouTube requests, cached per video for each scan. Timeouts, throttling, consent redirects, and ambiguous responses defer the video without marking it processed. Deferred videos can be retried only while they remain within the requested lookback window.
+
 - **Dynamic Zero-Downtime Channel Sync via Google Cloud Storage**:
   - *Decision*: Decouple the monitored channel registry (`channels.json`) from the container image by resolving it dynamically from `gs://$BUCKET_NAME/youtube-insight-digest/channels.json` on every run, with automatic local fallback.
   - *Context & Motivation*: Updating, adding, or temporarily disabling monitored YouTube channels in standard serverless setups requires editing source code, rebuilding the container image (`gcloud builds submit`), and redeploying the Cloud Run service, consuming several minutes.
@@ -124,7 +130,7 @@ flowchart TD
 
 - **Quota-Free Hybrid Discovery (Public RSS + `ytInitialData` Scraper Fallback)**:
   - *Decision*: Ingest new channel uploads via public YouTube channel XML RSS feeds, falling back to lightweight HTML `ytInitialData` extraction when RSS feeds are delayed or throttled.
-  - *Context & Motivation*: The official YouTube Data API v3 enforces restrictive daily quota limits (10,000 units/day; channel list calls consume 100 units each), rapidly depleting quotas across frequent multi-channel scans.
+  - *Context & Motivation*: Using the official YouTube Data API would introduce API credentials and quota management for channel discovery.
   - *Rationale & Alternatives Considered*: Public RSS feeds consume zero quota units and require no developer API credentials. The scraper fallback handles intermittent feed latency.
   - *Consequences & Impact*: Zero API quota consumption and immunity to YouTube Data API daily rate exhaustion.
 
@@ -211,6 +217,7 @@ youtube-insight-digest/
 ├── README.md                  # Project documentation & operational reference
 ├── .gitignore                 # Excludes secrets, tokens, local states, and caches
 ├── .gcloudignore              # Cloud Build packaging ignore rules
+├── .dockerignore              # Container build exclusions
 ├── deployment/
 │   ├── deploy_cloud.ps1       # Automated Google Cloud Run & Cloud Scheduler deployment script
 │   └── sync_channels.ps1      # Instant zero-downtime channels sync to Cloud Storage
@@ -225,7 +232,7 @@ youtube-insight-digest/
 │   ├── summarizer.py          # Google Gemini structured synthesis & insight generation
 │   ├── sync_secrets.py        # One-shot secret & state synchronization utility
 │   ├── transcript_fetcher.py  # Subtitle extraction & timestamp alignment
-│   └── youtube_monitor.py     # Channel handle resolver, RSS parser & dynamic cloud loading
+│   └── youtube_monitor.py     # RSS/web discovery, Shorts filtering & dynamic cloud loading
 ```
 
 ---
@@ -233,11 +240,13 @@ youtube-insight-digest/
 ## 🚀 Quickstart Guide
 
 ### 1. Zero-Setup Onboarding on Any Machine
+
+Install Python 3.11+ and the Google Cloud CLI first. The commands below use the Windows Python launcher; on macOS/Linux, replace `py -3.11` with your Python 3.11+ executable. The authenticated account needs access to the project's existing secrets and storage bucket, and Gmail OAuth credentials must already be provisioned for unattended delivery.
 On any machine with `gcloud` authenticated, simply clone and run:
 
 ```bash
 # 1. Clone repository
-git clone https://github.com/<owner>/youtube-insight-digest.git
+git clone https://github.com/henryhyunwookim/youtube-insight-digest.git
 cd youtube-insight-digest
 
 # 2. Install dependencies
@@ -259,6 +268,24 @@ If you have local `token.json`, `credentials.json`, or `.env` files and want to 
 py -3.11 -m src.sync_secrets
 ```
 Once synchronized, local credentials can be deleted from the workspace to maintain complete hygiene.
+
+### Runtime Configuration
+
+| Variable | Default / Resolution | Purpose |
+| :--- | :--- | :--- |
+| `GCP_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` | Environment, active gcloud project, then ADC | Cloud project for secrets and storage |
+| `GCP_REGION` | `asia-northeast1` | Application region setting |
+| `SERVICE_NAME` | `youtube-insight-digest` | Prefix for stored channel, state, and audit objects |
+| `GCS_BUCKET_NAME` | `<project-id>-monitor-data`, or `youtube-insight-data` without a project | Persistent state and channel configuration |
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | Environment, then Secret Manager | Gemini authentication |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Model identifier configured in the application |
+| `RECIPIENT_EMAIL` | Environment, with legacy Secret Manager fallback | Digest recipient; use a Cloud Run environment variable |
+| `RECIPIENT_NAME` | `AI Practitioner` | Recipient display name |
+| `TIMEZONE` | `Asia/Tokyo` | Digest display timezone; the scheduler timezone is configured separately |
+| `DEFAULT_LOOKBACK_HOURS` | `24` | Default CLI scan window; HTTP requests default to 24 hours |
+| `MIN_VIDEO_DURATION_SECONDS` | `0` | Optional duration minimum, independent of Shorts classification |
+| `MAX_VIDEO_DURATION_SECONDS` | `3600` | Existing upper duration limit |
+| `MAX_TRANSCRIPT_CHARS` | `60000` | Transcript character ceiling passed to Gemini |
 
 ---
 
@@ -305,6 +332,8 @@ py -3.11 -m src.main --hours 48
 py -3.11 -m src.main --force --dry-run
 ```
 
+`--force` bypasses processed-video tracking; Shorts filtering remains enabled. The Shorts filter has no duration cutoff or inclusion override; optional duration limits apply separately. Each scan logs `Shorts excluded` and `unverified videos deferred` separately. To retry deferred videos after their original window expires, choose a larger `--hours` value.
+
 ---
 
 ## ⏰ Daily Scheduling at 12:00 PM JST
@@ -331,6 +360,10 @@ The container image contains **no baked-in secrets or tokens**; it securely reso
 
 ### Verification & Logs
 
+Both `GET /` and `POST /` execute the digest pipeline. They accept `hours` and `dry_run` query parameters; POST also accepts JSON such as `{"hours": 24, "dry_run": true}`. JSON values override query parameters. A dry run skips email delivery and processed-state updates, but still uses YouTube/Gemini and writes execution logs.
+
+For a routing check without running a digest, use an authenticated `OPTIONS /` request. There is no dedicated `/health` endpoint. Inspect Cloud Run revision readiness and startup logs as well.
+
 Check execution logs or manually trigger the Cloud Run service:
 
 ```powershell
@@ -349,10 +382,10 @@ To optimize LLM consumption costs and ensure maximum signal-to-noise ratio, the 
 
 ```mermaid
 flowchart TD
-    VID["New YouTube Video Detected"] --> DURATION_CHECK{"Pre-Flight Duration Check<br/>(<meta itemprop='duration'> / approxDurationMs)"}
-    DURATION_CHECK -- "< 2 Minutes (Shorts/Trailers)" --> SKIP_SHORT["Skip Video (No LLM Call)"]
+    VID["New Regular Video Verified by Shorts Filter"] --> DURATION_CHECK{"Pre-Flight Duration Check<br/>(duration metadata / approxDurationMs)"}
+    DURATION_CHECK -- "Below Configured Minimum (Default: 0s)" --> SKIP_MIN["Skip Video (No LLM Call)"]
     DURATION_CHECK -- "> 60 Minutes (Exceeds Cap)" --> SKIP_LONG["Skip Video (No LLM Call)"]
-    DURATION_CHECK -- "2 - 60 Minutes (Valid)" --> FETCH_TRANSCRIPT["Fetch Subtitles / Captions<br/>(youtube-transcript-api)"]
+    DURATION_CHECK -- "Within Configured Limits / Unknown Duration" --> FETCH_TRANSCRIPT["Fetch Subtitles / Captions<br/>(youtube-transcript-api)"]
     
     FETCH_TRANSCRIPT --> CLEAN_TRANSCRIPT["Clean Noise & Sponsor Blocks<br/>(Remove [Music], NordVPN, Promo Codes, CTAs)"]
     CLEAN_TRANSCRIPT --> COMPACT_PARAGRAPHS["Downsample Timestamps to 45-60s Intervals<br/>(Group fragments into coherent paragraphs)"]
@@ -362,7 +395,7 @@ flowchart TD
 
 1. **Pre-Flight Video Duration Gating**:
    - Inspects video metadata (`<meta itemprop="duration">` or `approxDurationMs`) before invoking transcription.
-   - Ignores videos shorter than 2 minutes (shorts, trailers, teaser clips) or longer than 1 hour (unless `MIN_VIDEO_DURATION_SECONDS` / `MAX_VIDEO_DURATION_SECONDS` are configured), preventing wasteful processing of non-digestible videos.
+   - Applies configurable duration limits independently of Shorts classification. The default minimum is 0 seconds so brief regular videos are kept; the existing maximum is 1 hour. Override these using `MIN_VIDEO_DURATION_SECONDS` / `MAX_VIDEO_DURATION_SECONDS`.
 2. **Transcript Downsampling & Compaction**:
    - Replaces noisy, line-by-line fragments with coherent 45–60s interval paragraphs prefixed by clean timestamp labels (`[MM:SS]`).
    - Cuts structural newline and fragmentation overhead by ~75% while maintaining precise milestone traceability.
@@ -375,7 +408,7 @@ flowchart TD
 
 ## 🏛️ Architectural Decision Records (ADR)
 
-- **ADR-001: Pre-Transcription Duration Filtering**: Checking duration via public HTML headers before calling transcription endpoints prevents unneeded API calls and eliminates LLM consumption for shorts, trailers, and multi-hour live streams.
+- **ADR-001: Pre-Transcription Duration Filtering**: After Shorts classification, checking duration via public HTML metadata applies independently configured duration limits before transcription. Brief regular videos are retained by default; the existing upper cap avoids processing multi-hour videos.
 - **ADR-002: Timestamp Downsampling into Paragraphs**: Grouping subtitles into 45–60 second intervals preserves temporal accuracy for key moment citations while delivering significantly better context to Gemini than fragmented 2-second subtitle chunks.
 - **ADR-003: Deterministic Regex Cleaning for Sponsor Blocks**: Eliminates sponsor advertisements before prompt submission, saving tokens and guaranteeing that Gemini does not inadvertently treat promotional offers as technical breakthroughs.
 

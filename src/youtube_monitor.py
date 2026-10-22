@@ -14,6 +14,7 @@ import re
 import time
 from datetime import datetime, timezone, timedelta
 from typing import Any
+from urllib.parse import parse_qs, urljoin, urlparse
 import feedparser
 import requests
 from bs4 import BeautifulSoup
@@ -193,6 +194,101 @@ DEFAULT_REQUEST_HEADERS: dict[str, str] = {
     "Accept-Language": "en-US,en;q=0.9",
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
 }
+
+
+def _youtube_video_route(url: str, video_id: str) -> str | None:
+    """Recognize only YouTube URLs addressing the requested video."""
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or parsed.hostname not in ("youtube.com", "www.youtube.com", "m.youtube.com"):
+        return None
+    if parsed.path.rstrip("/") == f"/shorts/{video_id}":
+        return "shorts"
+    if parsed.path == "/watch" and parse_qs(parsed.query).get("v") == [video_id]:
+        return "watch"
+    return None
+
+
+def _has_shorts_metadata(item: Any, video_id: str) -> bool:
+    """Inspect metadata scoped to one video, never the whole recommendations page."""
+    if isinstance(item, dict):
+        endpoint = item.get("reelWatchEndpoint", {})
+        if isinstance(endpoint, dict) and endpoint.get("videoId") == video_id:
+            return True
+        command = item.get("webCommandMetadata", {})
+        if isinstance(command, dict):
+            url = command.get("url", "")
+            if isinstance(url, str) and _youtube_video_route(urljoin("https://www.youtube.com", url), video_id) == "shorts":
+                return True
+        return any(_has_shorts_metadata(value, video_id) for value in item.values())
+    if isinstance(item, list):
+        return any(_has_shorts_metadata(value, video_id) for value in item)
+    return False
+
+
+def classify_short(video: dict[str, Any]) -> bool | None:
+    """Return True for a Short, False for a regular video, or None if unverified.
+
+    Probe the Shorts route rather than guessing from duration or title. A regular
+    video must redirect to its own watch page and supply matching page metadata.
+    Consent, throttling, unavailable videos and ambiguous pages remain retryable.
+    """
+    video_id = video["video_id"]
+    if video.get("is_short") is True or _youtube_video_route(video.get("url", ""), video_id) == "shorts":
+        return True
+
+    url = f"https://www.youtube.com/shorts/{video_id}"
+    redirected_to_watch = False
+    try:
+        # Follow only a small number of redirects to routes for this same video.
+        # This also avoids fetching consent/login pages on other hosts.
+        for _ in range(4):
+            response = requests.get(url, headers=DEFAULT_REQUEST_HEADERS, timeout=(3, 8), allow_redirects=False)
+            try:
+                if response.status_code in (301, 302, 303, 307, 308):
+                    target = urljoin(url, response.headers.get("Location", ""))
+                    route = _youtube_video_route(target, video_id)
+                    if route is None:
+                        return None
+                    redirected_to_watch = route == "watch"
+                    url = target
+                    continue
+                if response.status_code != 200:
+                    return None
+
+                soup = BeautifulSoup(response.text, "html.parser")
+                # Some interstitials retain the requested URL. Require affirmative,
+                # video-specific metadata rather than treating HTTP 200 as success.
+                if soup.select_one('form[action*="consent"], form[action*="sorry"]'):
+                    return None
+                routes: set[str] = set()
+                for tag in soup.select('link[rel="canonical"], meta[property="og:url"]'):
+                    metadata_url = tag.get("href") or tag.get("content") or ""
+                    route = _youtube_video_route(urljoin(url, metadata_url), video_id)
+                    if route is None:
+                        return None
+                    routes.add(route)
+                if routes == {"shorts"} and _youtube_video_route(url, video_id) == "shorts":
+                    return True
+                if routes == {"watch"} and redirected_to_watch:
+                    return False
+
+                # A Shorts page may use a watch canonical URL. Only inspect its
+                # current-video endpoint; recommendations can contain other Shorts.
+                for script in soup.find_all("script"):
+                    match = re.search(r'(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*', script.text)
+                    if match:
+                        try:
+                            data, _ = json.JSONDecoder().raw_decode(script.text[match.end():])
+                        except ValueError:
+                            continue
+                        if isinstance(data, dict) and _has_shorts_metadata(data.get("currentVideoEndpoint", {}), video_id):
+                            return True
+                return None
+            finally:
+                response.close()
+    except requests.RequestException:
+        return None
+    return None
 
 
 def parse_relative_time(time_str: str, now: datetime) -> datetime | None:
@@ -464,6 +560,8 @@ def fetch_channel_web_videos(channel_entry: dict[str, Any]) -> list[dict[str, An
                 "thumbnail_url": thumb_url or f"https://i.ytimg.com/vi/{vid_id}/hqdefault.jpg",
                 "description": ""
             })
+            if _has_shorts_metadata(item, vid_id):
+                results[-1]["is_short"] = True
 
         return results
     except Exception as exc:
@@ -479,6 +577,7 @@ def scan_for_new_videos(
     """
     Scans all enabled channels for new video uploads within the lookback window.
     Uses public RSS feed with automatic web scraping fallback if YouTube throttles RSS.
+    Excludes Shorts and defers unverified classifications without marking them processed.
 
     Args:
         hours_back: Maximum age of video in hours.
@@ -496,6 +595,26 @@ def scan_for_new_videos(
     cutoff_time = now_utc - timedelta(hours=hours_back)
 
     new_videos: list[dict[str, Any]] = []
+    classifications: dict[str, bool | None] = {}
+    excluded_shorts: set[str] = set()
+    deferred_videos: set[str] = set()
+
+    def include_regular_video(video: dict[str, Any]) -> bool:
+        video_id = video["video_id"]
+        if video_id not in classifications:
+            classifications[video_id] = classify_short(video)
+        classification = classifications[video_id]
+        if classification is True:
+            if video_id not in excluded_shorts:
+                print(f"[Monitor] Excluding YouTube Short: '{video.get('title', video_id)}' ({video_id}).")
+            excluded_shorts.add(video_id)
+            return False
+        if classification is None:
+            if video_id not in deferred_videos:
+                print(f"[Monitor] Deferring video: Shorts classification unverified ({video_id}).")
+            deferred_videos.add(video_id)
+            return False
+        return True
 
     for ch in channels:
         ch_name = ch.get("name", "Unknown Channel")
@@ -591,7 +710,8 @@ def scan_for_new_videos(
                     "thumbnail_url": thumbnail_url,
                     "description": description.strip() if description else ""
                 }
-                new_videos.append(video_item)
+                if include_regular_video(video_item):
+                    new_videos.append(video_item)
 
         else:
             # 2. Seamless fallback to web scraping if RSS returned 0 or failed
@@ -616,9 +736,11 @@ def scan_for_new_videos(
                 if pub_dt < cutoff_time:
                     continue
 
-                new_videos.append(v)
+                if include_regular_video(v):
+                    new_videos.append(v)
 
     # Sort descending by publication date
     new_videos.sort(key=lambda x: x["published_iso"], reverse=True)
+    print(f"[Monitor] Shorts excluded: {len(excluded_shorts)}; unverified videos deferred: {len(deferred_videos)}.")
     print(f"[Monitor] Total new videos identified across all channels: {len(new_videos)}")
     return new_videos, state

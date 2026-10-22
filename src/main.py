@@ -139,12 +139,12 @@ def run_pipeline(
                 title = vid["title"]
                 channel = vid["channel_name"]
 
-                # Check video duration before running transcription. Ignore videos shorter than 2 mins or longer than 1 hour
+                # Apply configured duration limits independently of Shorts classification.
                 duration_sec = get_video_duration_seconds(vid_id)
                 if duration_sec is not None:
                     duration_mins = round(duration_sec / 60.0, 1)
                     if duration_sec < MIN_VIDEO_DURATION_SECONDS:
-                        print(f" -> [{idx}/{len(new_videos)}] Skipping '{title}' ({channel}): duration {duration_mins}m < {MIN_VIDEO_DURATION_SECONDS/60:.1f}m (shorts/teaser).")
+                        print(f" -> [{idx}/{len(new_videos)}] Skipping '{title}' ({channel}): duration {duration_mins}m < {MIN_VIDEO_DURATION_SECONDS/60:.1f}m (configured minimum).")
                         continue
                     if duration_sec > MAX_VIDEO_DURATION_SECONDS:
                         print(f" -> [{idx}/{len(new_videos)}] Skipping '{title}' ({channel}): duration {duration_mins}m > {MAX_VIDEO_DURATION_SECONDS/60:.1f}m (exceeds 1-hour cap).")
@@ -159,7 +159,7 @@ def run_pipeline(
                 if est_mins > 0:
                     est_sec = est_mins * 60.0
                     if est_sec < MIN_VIDEO_DURATION_SECONDS:
-                        print(f"    [Skip] Transcript duration {est_mins}m < {MIN_VIDEO_DURATION_SECONDS/60:.1f}m (shorts/teaser).")
+                        print(f"    [Skip] Transcript duration {est_mins}m < {MIN_VIDEO_DURATION_SECONDS/60:.1f}m (configured minimum).")
                         continue
                     if est_sec > MAX_VIDEO_DURATION_SECONDS:
                         print(f"    [Skip] Transcript duration {est_mins}m > {MAX_VIDEO_DURATION_SECONDS/60:.1f}m (exceeds 1-hour cap).")

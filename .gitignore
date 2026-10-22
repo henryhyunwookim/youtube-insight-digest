@@ -1,6 +1,8 @@
 # Environment variables & secrets
 .env
 *.env
+.env.*
+service_account*.json
 credentials.json
 token.json
 *.key
@@ -69,4 +71,12 @@ test_*.py
 .coverage
 htmlcov/
 *.log
+conftest.py
+spec/
+.cache/
+scratch/
+tmp/
+temp/
+tmp_*.py
+debug_*.py
 

@@ -24,3 +24,28 @@ digest_preview.html
 
 # Whitelist essential runtime configs
 !channels.json
+
+# Local dependencies, credentials, verification files, and build output
+.venv/
+node_modules/
+.env.*
+*.pem
+*.key
+*.token
+service_account*.json
+test/
+__tests__/
+spec/
+*.test.*
+*.spec.*
+test_*.py
+*_test.py
+conftest.py
+.coverage
+htmlcov/
+.cache/
+scratch/
+tmp/
+temp/
+dist/
+build/
