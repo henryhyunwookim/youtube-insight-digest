@@ -174,6 +174,9 @@ def resolve_cloud_secret(secret_id: str, project_id: str | None = None) -> str |
                 val = base64.b64decode(data["payload"]["data"]).decode("utf-8").strip()
                 _SECRETS_CACHE[cache_key] = val
                 return val
+        except urllib.error.HTTPError as err:
+            if err.code == 404:
+                return None
         except Exception:
             pass
 
@@ -307,9 +310,9 @@ DEFAULT_LOOKBACK_HOURS: int = int(os.getenv("DEFAULT_LOOKBACK_HOURS", "24"))
 # ===========================================================================
 # 7. Video Duration & Transcript Synthesis Controls
 # ===========================================================================
-# Shorts are classified during discovery. Keep brief regular videos by default;
-# operators can still configure duration limits independently (in seconds).
-MIN_VIDEO_DURATION_SECONDS: int = int(os.getenv("MIN_VIDEO_DURATION_SECONDS", "0"))
+# Video duration limits (in seconds): Ignore videos shorter than 1 min (60s) (shorts/teasers)
+# or longer than 1 hour (unless explicitly configured).
+MIN_VIDEO_DURATION_SECONDS: int = int(os.getenv("MIN_VIDEO_DURATION_SECONDS", "60"))
 MAX_VIDEO_DURATION_SECONDS: int = int(os.getenv("MAX_VIDEO_DURATION_SECONDS", "3600"))
 
 # Maximum characters passed to Gemini for transcript synthesis.

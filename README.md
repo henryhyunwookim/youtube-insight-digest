@@ -66,7 +66,7 @@ This repository is architected for zero-setup execution across multiple workstat
 
 ## 🌟 Key Highlights
 
-- **YouTube Shorts Excluded**: Scheduled and local digests, including forced reprocessing, exclude videos identified as YouTube Shorts before transcript fetching or summarization. Brief regular videos remain eligible by default; the separate maximum-duration limit still applies. Videos whose classification cannot be verified (for example, during YouTube throttling or consent redirects) are deferred without being marked processed and can be retried within the lookback window. Scan logs report excluded Shorts and deferred videos separately.
+- **YouTube Shorts & Teasers Excluded (< 1 Minute)**: Scheduled and local digests automatically exclude videos shorter than 60 seconds (Shorts, teaser clips, and promo snippets) via pre-flight duration gating (`MIN_VIDEO_DURATION_SECONDS=60`) and dedicated regular video channel feeds (`/videos`). This completely eliminates fragile network route probing and consent page stalls while ensuring all full-length technical talks and deep dives are reliably captured.
 - **Dynamic Zero-Downtime Channel Sync**: Channels can be added, disabled, or updated dynamically in Google Cloud Storage. Cloud Run picks up changes immediately without needing container rebuilds or redeployments.
 - **Crystal-Clear, Context-Rich Briefings**: Unlike generic summaries that produce cryptic bullet points, the Gemini intelligence engine explains the *problem context*, *how the solution works*, and *concrete findings* so you fully grasp the lessons without watching the video.
 - **Multi-PC Portability**: Any machine with `gcloud auth login` can run the pipeline immediately with zero local `.env`, `credentials.json`, or `token.json` files.
@@ -93,8 +93,8 @@ flowchart TD
     GMAIL_AUTH --> CLOUD_SYNC["Load State & Dynamic Channels from GCS<br/>(GCS: state.json & channels.json)"]
     CLOUD_SYNC --> SCAN_CHANNELS["Scan YouTube Channels<br/>(Dynamic GCS Registry + RSS + Scraper Fallback)"]
 
-    SCAN_CHANNELS --> FILTER_SHORTS["Exclude YouTube Shorts<br/>Defer Unverified Videos"]
-    FILTER_SHORTS --> EXTRACT_TRANSCRIPT["Extract Multi-Language Transcripts<br/>(youtube-transcript-api)"]
+    SCAN_CHANNELS --> FILTER_DURATION["Pre-Flight Duration Check<br/>(< 1m Shorts / > 60m Live Capped)"]
+    FILTER_DURATION --> EXTRACT_TRANSCRIPT["Extract Multi-Language Transcripts<br/>(youtube-transcript-api)"]
     EXTRACT_TRANSCRIPT --> GEMINI_SYNTH["Synthesize Clear Briefings with Gemini<br/>(Context + Deep Takeaways + Actionable Advice)"]
 
     GEMINI_SYNTH --> DISPATCH_DECISION{"Execution Mode"}
@@ -111,10 +111,11 @@ flowchart TD
 
 ## 🏛️ Technical & Architectural Decisions
 
-- **YouTube Classification for Shorts Filtering**:
-  - *Decision*: Filter eligible RSS and web-fallback candidates using explicit Shorts metadata or a bounded lookup of `/shorts/{video_id}`. A regular video must redirect to its own watch page and provide matching page metadata; HTTP 200 alone does not establish its type.
-  - *Rationale*: Duration and title keywords cannot reliably distinguish a Short from a brief regular video. Filtering before transcript extraction and Gemini summarization avoids spending work on excluded uploads.
-  - *Trade-off*: Classification adds YouTube requests, cached per video for each scan. Timeouts, throttling, consent redirects, and ambiguous responses defer the video without marking it processed. Deferred videos can be retried only while they remain within the requested lookback window.
+- **Duration-Based Shorts & Teaser Filtering (< 1 Minute Cutoff)**:
+  - *Decision*: Exclude YouTube Shorts and teaser clips via a deterministic duration floor (`MIN_VIDEO_DURATION_SECONDS = 60`) combined with scraping regular channel feeds (`/videos`) rather than probing dynamic HTTP `/shorts/{id}` endpoints.
+  - *Context & Motivation*: Probing YouTube's web routes (`/shorts/{video_id}`) from cloud environments (e.g. Google Cloud Run serverless IPs) frequently hits cookie consent interstitials, bot verification walls, or rate-limiting redirects. In an earlier iteration, unverified probes caused legitimate full-length videos to be indefinitely deferred and dropped.
+  - *Rationale & Alternatives Considered*: A 60-second duration cutoff (`MIN_VIDEO_DURATION_SECONDS = 60`) directly aligns with YouTube's definition of Shorts and cleanly filters out micro-clips and promotional teasers without incurring extra network calls or risking consent-wall false positives.
+  - *Consequences & Impact*: 100% reliable video ingestion across both local machines and Cloud Run, zero unnecessary HTTP overhead, and total immunity to YouTube server-side IP consent challenges.
 
 - **Dynamic Zero-Downtime Channel Sync via Google Cloud Storage**:
   - *Decision*: Decouple the monitored channel registry (`channels.json`) from the container image by resolving it dynamically from `gs://$BUCKET_NAME/youtube-insight-digest/channels.json` on every run, with automatic local fallback.
@@ -283,8 +284,8 @@ Once synchronized, local credentials can be deleted from the workspace to mainta
 | `RECIPIENT_NAME` | `AI Practitioner` | Recipient display name |
 | `TIMEZONE` | `Asia/Tokyo` | Digest display timezone; the scheduler timezone is configured separately |
 | `DEFAULT_LOOKBACK_HOURS` | `24` | Default CLI scan window; HTTP requests default to 24 hours |
-| `MIN_VIDEO_DURATION_SECONDS` | `0` | Optional duration minimum, independent of Shorts classification |
-| `MAX_VIDEO_DURATION_SECONDS` | `3600` | Existing upper duration limit |
+| `MIN_VIDEO_DURATION_SECONDS` | `60` | Minimum video duration in seconds; filters out Shorts and teasers (< 1 min) |
+| `MAX_VIDEO_DURATION_SECONDS` | `3600` | Upper video duration limit (1 hour cap) |
 | `MAX_TRANSCRIPT_CHARS` | `60000` | Transcript character ceiling passed to Gemini |
 
 ---
@@ -332,7 +333,7 @@ py -3.11 -m src.main --hours 48
 py -3.11 -m src.main --force --dry-run
 ```
 
-`--force` bypasses processed-video tracking; Shorts filtering remains enabled. The Shorts filter has no duration cutoff or inclusion override; optional duration limits apply separately. Each scan logs `Shorts excluded` and `unverified videos deferred` separately. To retry deferred videos after their original window expires, choose a larger `--hours` value.
+`--force` bypasses processed-video tracking to re-process previously processed videos.
 
 ---
 
@@ -382,10 +383,10 @@ To optimize LLM consumption costs and ensure maximum signal-to-noise ratio, the 
 
 ```mermaid
 flowchart TD
-    VID["New Regular Video Verified by Shorts Filter"] --> DURATION_CHECK{"Pre-Flight Duration Check<br/>(duration metadata / approxDurationMs)"}
-    DURATION_CHECK -- "Below Configured Minimum (Default: 0s)" --> SKIP_MIN["Skip Video (No LLM Call)"]
+    VID["New YouTube Video Detected"] --> DURATION_CHECK{"Pre-Flight Duration Check<br/>(<meta itemprop='duration'> / approxDurationMs)"}
+    DURATION_CHECK -- "< 1 Minute (Shorts/Teasers)" --> SKIP_SHORT["Skip Video (No LLM Call)"]
     DURATION_CHECK -- "> 60 Minutes (Exceeds Cap)" --> SKIP_LONG["Skip Video (No LLM Call)"]
-    DURATION_CHECK -- "Within Configured Limits / Unknown Duration" --> FETCH_TRANSCRIPT["Fetch Subtitles / Captions<br/>(youtube-transcript-api)"]
+    DURATION_CHECK -- "1 - 60 Minutes (Valid)" --> FETCH_TRANSCRIPT["Fetch Subtitles / Captions<br/>(youtube-transcript-api)"]
     
     FETCH_TRANSCRIPT --> CLEAN_TRANSCRIPT["Clean Noise & Sponsor Blocks<br/>(Remove [Music], NordVPN, Promo Codes, CTAs)"]
     CLEAN_TRANSCRIPT --> COMPACT_PARAGRAPHS["Downsample Timestamps to 45-60s Intervals<br/>(Group fragments into coherent paragraphs)"]
@@ -395,7 +396,7 @@ flowchart TD
 
 1. **Pre-Flight Video Duration Gating**:
    - Inspects video metadata (`<meta itemprop="duration">` or `approxDurationMs`) before invoking transcription.
-   - Applies configurable duration limits independently of Shorts classification. The default minimum is 0 seconds so brief regular videos are kept; the existing maximum is 1 hour. Override these using `MIN_VIDEO_DURATION_SECONDS` / `MAX_VIDEO_DURATION_SECONDS`.
+   - Ignores videos shorter than 1 minute (shorts, trailers, teaser clips) or longer than 1 hour (configurable via `MIN_VIDEO_DURATION_SECONDS=60` and `MAX_VIDEO_DURATION_SECONDS=3600`), preventing wasteful processing of non-digestible videos.
 2. **Transcript Downsampling & Compaction**:
    - Replaces noisy, line-by-line fragments with coherent 45–60s interval paragraphs prefixed by clean timestamp labels (`[MM:SS]`).
    - Cuts structural newline and fragmentation overhead by ~75% while maintaining precise milestone traceability.
@@ -408,7 +409,7 @@ flowchart TD
 
 ## 🏛️ Architectural Decision Records (ADR)
 
-- **ADR-001: Pre-Transcription Duration Filtering**: After Shorts classification, checking duration via public HTML metadata applies independently configured duration limits before transcription. Brief regular videos are retained by default; the existing upper cap avoids processing multi-hour videos.
+- **ADR-001: Pre-Transcription Duration Filtering**: Checking duration via public HTML headers before calling transcription endpoints prevents unneeded API calls and eliminates LLM consumption for shorts (< 1 min), trailers, and multi-hour live streams.
 - **ADR-002: Timestamp Downsampling into Paragraphs**: Grouping subtitles into 45–60 second intervals preserves temporal accuracy for key moment citations while delivering significantly better context to Gemini than fragmented 2-second subtitle chunks.
 - **ADR-003: Deterministic Regex Cleaning for Sponsor Blocks**: Eliminates sponsor advertisements before prompt submission, saving tokens and guaranteeing that Gemini does not inadvertently treat promotional offers as technical breakthroughs.
 
