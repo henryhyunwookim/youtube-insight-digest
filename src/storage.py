@@ -46,6 +46,107 @@ def get_channels_blob_path() -> str:
     return f"{SERVICE_NAME}/channels.json"
 
 
+def get_profile_gcs_config() -> tuple[str, str]:
+    """
+    Resolves the GCS bucket name and blob path for the shared cloud user profile.
+    """
+    from src.config import GCS_PROFILE_BUCKET, GCS_PROFILE_BLOB
+    return GCS_PROFILE_BUCKET, GCS_PROFILE_BLOB
+
+
+def load_cloud_profile(
+    bucket_name: str | None = None,
+    blob_path: str | None = None,
+) -> tuple[dict[str, Any] | None, str]:
+    """
+    Loads the shared user profile strictly read-only from Google Cloud Storage.
+    Never reads from or writes to local workspace disk.
+
+    Returns:
+        tuple[dict[str, Any] | None, str]: Parsed JSON dictionary (or None) and canonical gs:// URI.
+    """
+    default_bucket, default_blob = get_profile_gcs_config()
+    target_bucket = (bucket_name or default_bucket).strip()
+    target_blob = (blob_path or default_blob).strip()
+    if not target_bucket or not target_blob:
+        return None, ""
+
+    uri = f"gs://{target_bucket}/{target_blob}"
+
+    # 1. Cloud Run SDK
+    if os.getenv("K_SERVICE"):
+        try:
+            from google.cloud import storage
+
+            client = storage.Client()
+            bucket = client.bucket(target_bucket)
+            blob = bucket.blob(target_blob)
+            if blob.exists():
+                content = blob.download_as_text(encoding="utf-8")
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    return data, uri
+        except Exception:
+            pass
+
+    # 2. Fast REST API via cached gcloud access token (local runs)
+    try:
+        from src.config import get_gcloud_access_token
+        import urllib.parse
+        import urllib.request
+
+        token = get_gcloud_access_token()
+        if token:
+            encoded_blob = urllib.parse.quote(target_blob, safe="")
+            url = f"https://storage.googleapis.com/storage/v1/b/{target_bucket}/o/{encoded_blob}?alt=media"
+            req = urllib.request.Request(url, headers={"Authorization": f"Bearer {token}"})
+            with urllib.request.urlopen(req, timeout=8) as resp:
+                content = resp.read().decode("utf-8")
+                data = json.loads(content)
+                if isinstance(data, dict):
+                    return data, uri
+    except Exception:
+        pass
+
+    # 3. Cloud Storage SDK fallback
+    try:
+        from google.cloud import storage
+
+        client = storage.Client()
+        bucket = client.bucket(target_bucket)
+        blob = bucket.blob(target_blob)
+        if blob.exists():
+            content = blob.download_as_text(encoding="utf-8")
+            data = json.loads(content)
+            if isinstance(data, dict):
+                return data, uri
+    except Exception:
+        pass
+
+    # 4. Authenticated gcloud CLI fallback
+    try:
+        is_win = sys.platform == "win32"
+        cmd = ["gcloud", "storage", "cat", uri]
+        res = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=True,
+            timeout=20,
+            shell=is_win
+        )
+        if res.stdout:
+            data = json.loads(res.stdout)
+            if isinstance(data, dict):
+                return data, uri
+    except Exception:
+        pass
+
+    return None, uri
+
+
 def get_local_temp_cache_paths() -> tuple[str, str]:
     """
     Returns OS temporary file paths used for local fallback caching.

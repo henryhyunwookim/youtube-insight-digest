@@ -12,6 +12,7 @@ import base64
 from datetime import datetime
 from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
+import html as html_lib
 import re
 from typing import Any
 import urllib.parse
@@ -124,21 +125,29 @@ class EmailSender:
         date_str: str,
         monitored_channels_count: int,
         hours_back: int,
-        channel_names: list[str] | None = None
+        channel_names: list[str] | None = None,
+        total_eligible_count: int | None = None,
+        skipped_videos: list[dict[str, Any]] | None = None,
     ) -> str:
         """
         Builds a responsive, modern HTML document for the YouTube intelligence digest email.
 
         Args:
-            digests: List of synthesized video summaries with metadata and insights.
+            digests: List of synthesized video summaries with metadata, insights, and optional ranking.
             date_str: Formatted execution date and time string.
             monitored_channels_count: Total number of channels monitored.
             hours_back: Lookback window in hours.
             channel_names: Optional list of channel names for the summary pills bar.
+            total_eligible_count: Optional count of all duration-valid videos before Top-N capping.
+            skipped_videos: Optional list of metadata dicts for eligible videos outside the Top N.
 
         Returns:
             str: Valid, fully styled HTML email body.
         """
+        eligible_total = total_eligible_count if total_eligible_count is not None else len(digests)
+        is_capped = bool(digests) and eligible_total > len(digests)
+        show_rank_badges = bool(digests) and (len(digests) > 1 or is_capped)
+
         video_cards_html = ""
 
         if not digests:
@@ -155,6 +164,7 @@ class EmailSender:
             for item in digests:
                 meta = item["metadata"]
                 summary = item["summary"]
+                ranking = item.get("ranking") if isinstance(item.get("ranking"), dict) else {}
 
                 channel_name = meta.get("channel_name", "YouTube")
                 badge_color = meta.get("channel_badge_color", "#4f46e5")
@@ -163,6 +173,30 @@ class EmailSender:
                 url = meta.get("url", "#")
                 thumb_url = meta.get("thumbnail_url", "")
                 pub_time = meta.get("published_display", "")
+
+                rank_num = ranking.get("rank")
+                why_selected = str(ranking.get("why_selected") or "").strip()
+
+                rank_badge_html = ""
+                if show_rank_badges and rank_num:
+                    if rank_num == 1:
+                        rank_style = "background-color: #fef3c7; color: #b45309; border: 1px solid #fde68a;"
+                    else:
+                        rank_style = "background-color: #eef2ff; color: #4338ca; border: 1px solid #c7d2fe;"
+                    rank_badge_html = (
+                        f'<span style="{rank_style} padding: 2px 7px; border-radius: 9999px; '
+                        f'font-size: 11px; font-weight: 800; margin-right: 6px;">#{rank_num}</span>'
+                    )
+
+                why_selected_html = ""
+                if why_selected:
+                    why_label = f"Why #{rank_num}" if (show_rank_badges and rank_num) else "Why Selected"
+                    why_selected_html = f"""
+                        <!-- Concise Selection Rationale -->
+                        <div style="font-size: 12px; color: #475569; margin: 0 0 10px 0; line-height: 1.4;">
+                            <strong style="color: #4f46e5;">{why_label}:</strong> {html_lib.escape(why_selected)}
+                        </div>
+                    """
 
                 hook = summary.get("one_line_hook", "")
                 context_and_problem = summary.get("context_and_problem", "")
@@ -276,7 +310,7 @@ class EmailSender:
                     <!-- Card Header -->
                     <div style="padding: 12px 18px; border-bottom: 1px solid #f1f5f9; display: flex; align-items: center; justify-content: space-between;">
                         <div>
-                            <span style="background-color: {badge_color}18; color: {badge_color}; border: 1px solid {badge_color}33; padding: 2px 9px; border-radius: 9999px; font-size: 11px; font-weight: 700; letter-spacing: 0.03em;">
+                            {rank_badge_html}<span style="background-color: {badge_color}18; color: {badge_color}; border: 1px solid {badge_color}33; padding: 2px 9px; border-radius: 9999px; font-size: 11px; font-weight: 700; letter-spacing: 0.03em;">
                                 {channel_name}
                             </span>
                             <span style="font-size: 11.5px; color: #94a3b8; margin-left: 8px;">{category}</span>
@@ -302,6 +336,8 @@ class EmailSender:
                                 </td>
                             </tr>
                         </table>
+
+                        {why_selected_html}
 
                         <!-- One-Line Hook -->
                         {f'<div style="background-color: #f8fafc; border-left: 3px solid #3b82f6; padding: 10px 14px; border-radius: 0 6px 6px 0; margin-bottom: 12px; font-size: 13.5px; font-weight: 600; color: #1e293b; line-height: 1.5;">💡 {hook}</div>' if hook else ''}
@@ -336,6 +372,60 @@ class EmailSender:
                     </div>
                 </div>
                 """
+
+        # Compact "Also Published" link list for eligible videos outside the Top N
+        also_published_html = ""
+        if skipped_videos:
+            rows_html = ""
+            for idx_s, sv in enumerate(skipped_videos):
+                s_title = html_lib.escape(str(sv.get("title") or "Untitled Video"))
+                s_channel = html_lib.escape(str(sv.get("channel_name") or "YouTube"))
+                s_color = str(sv.get("channel_badge_color") or "#64748b")
+                s_url = html_lib.escape(str(sv.get("url") or "#"), quote=True)
+                s_dur_sec = sv.get("duration_seconds")
+                dur_tag = (
+                    f' <span style="color: #94a3b8; font-size: 11.5px;">({int(round(float(s_dur_sec) / 60.0))}m)</span>'
+                    if isinstance(s_dur_sec, (int, float)) and s_dur_sec > 0
+                    else ""
+                )
+                border_top = "border-top: 1px solid #f1f5f9; padding-top: 8px; margin-top: 8px;" if idx_s > 0 else ""
+                rows_html += f"""
+                <li style="{border_top} line-height: 1.45; font-size: 13px;">
+                    <span style="background-color: {s_color}18; color: {s_color}; border: 1px solid {s_color}33; padding: 1px 7px; border-radius: 9999px; font-size: 10.5px; font-weight: 700; margin-right: 6px; white-space: nowrap;">{s_channel}</span>
+                    <a href="{s_url}" target="_blank" style="color: #0f172a; text-decoration: none; font-weight: 500;">{s_title}</a>{dur_tag}
+                </li>
+                """
+
+            other_label = "other video" if len(skipped_videos) == 1 else "other videos"
+            also_published_html = f"""
+            <!-- Compact Also Published List -->
+            <div style="background-color: #ffffff; border-radius: 12px; border: 1px solid #e2e8f0; padding: 16px 18px; margin-bottom: 20px;">
+                <div style="font-size: 11.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; color: #64748b; margin-bottom: 10px;">
+                    Also Published ({len(skipped_videos)} {other_label} not summarized)
+                </div>
+                <ul style="margin: 0; padding: 0; list-style: none;">
+                    {rows_html}
+                </ul>
+            </div>
+            """
+
+        # Header stat box
+        if is_capped:
+            header_stat_html = f"""
+                        <div style="background-color: rgba(255,255,255,0.1); border-radius: 10px; padding: 8px 14px; display: inline-block; text-align: center;">
+                            <div style="font-size: 20px; font-weight: 800; color: #38bdf8;">{len(digests)}</div>
+                            <div style="font-size: 10px; color: #cbd5e1; text-transform: uppercase;">Top Picks</div>
+                            <div style="font-size: 9.5px; color: #94a3b8; margin-top: 1px;">of {eligible_total} new</div>
+                        </div>
+            """
+        else:
+            count_word = "New Video" if len(digests) == 1 else "New Videos"
+            header_stat_html = f"""
+                        <div style="background-color: rgba(255,255,255,0.1); border-radius: 10px; padding: 8px 14px; display: inline-block; text-align: center;">
+                            <div style="font-size: 20px; font-weight: 800; color: #38bdf8;">{len(digests)}</div>
+                            <div style="font-size: 10px; color: #cbd5e1; text-transform: uppercase;">{count_word}</div>
+                        </div>
+            """
 
         # Render dynamic channel names pill list
         channels_display = ", ".join(channel_names) if channel_names else "AI Engineer, LangChain, SuperDataScience, AWS Developers"
@@ -372,10 +462,7 @@ class EmailSender:
                         <p style="margin: 0; color: #94a3b8; font-size: 13.5px;">{date_str} • Japan Standard Time (12:00 PM JST)</p>
                     </td>
                     <td style="text-align: right; vertical-align: middle;">
-                        <div style="background-color: rgba(255,255,255,0.1); border-radius: 10px; padding: 8px 14px; display: inline-block; text-align: center;">
-                            <div style="font-size: 20px; font-weight: 800; color: #38bdf8;">{len(digests)}</div>
-                            <div style="font-size: 10px; color: #cbd5e1; text-transform: uppercase;">New Videos</div>
-                        </div>
+                        {header_stat_html}
                     </td>
                 </tr>
             </table>
@@ -389,6 +476,8 @@ class EmailSender:
 
         <!-- Digest Cards -->
         {video_cards_html}
+
+        {also_published_html}
 
         <!-- Footer -->
         <div style="text-align: center; padding: 16px; color: #94a3b8; font-size: 12px; line-height: 1.5;">
@@ -407,17 +496,21 @@ class EmailSender:
         date_str: str,
         monitored_channels_count: int,
         hours_back: int,
-        channel_names: list[str] | None = None
+        channel_names: list[str] | None = None,
+        total_eligible_count: int | None = None,
+        skipped_videos: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """
         Builds and dispatches the daily YouTube intelligence digest email via Gmail API.
 
         Args:
-            digests: List of synthesized video summaries with metadata and insights.
+            digests: List of synthesized video summaries with metadata, insights, and ranking.
             date_str: Formatted execution date and time string.
             monitored_channels_count: Total number of channels monitored.
             hours_back: Lookback window in hours.
             channel_names: Optional list of channel names for display in the digest.
+            total_eligible_count: Optional total duration-valid videos found before Top-N capping.
+            skipped_videos: Optional metadata list of videos ranked outside Top N.
 
         Returns:
             dict[str, Any]: Sent message metadata dictionary from the Gmail API.
@@ -428,24 +521,52 @@ class EmailSender:
                 "Please configure RECIPIENT_EMAIL in your .env file."
             )
 
-        html_body = self.build_html_digest(digests, date_str, monitored_channels_count, hours_back, channel_names=channel_names)
+        eligible_total = total_eligible_count if total_eligible_count is not None else len(digests)
+        is_capped = bool(digests) and eligible_total > len(digests)
+
+        html_body = self.build_html_digest(
+            digests,
+            date_str,
+            monitored_channels_count,
+            hours_back,
+            channel_names=channel_names,
+            total_eligible_count=eligible_total,
+            skipped_videos=skipped_videos,
+        )
 
         message = MIMEMultipart("alternative")
-        count_tag = f"[{len(digests)} New Videos]" if digests else "[No New Videos]"
+        if is_capped:
+            count_tag = f"[Top {len(digests)} of {eligible_total} Videos]"
+        elif len(digests) == 1:
+            count_tag = "[1 New Video]"
+        elif digests:
+            count_tag = f"[{len(digests)} New Videos]"
+        else:
+            count_tag = "[No New Videos]"
         message["Subject"] = f"{count_tag} YouTube Intelligence Digest: AI & Cloud - {date_str}"
         message["To"] = RECIPIENT_EMAIL
 
         # Plain text fallback
         plain_text = f"YouTube Intelligence Digest - {date_str}\n\n"
-        plain_text += f"New Videos: {len(digests)}\n"
+        if is_capped:
+            plain_text += f"Top {len(digests)} of {eligible_total} New Videos\n"
+        else:
+            plain_text += f"New Videos: {len(digests)}\n"
         plain_text += f"Monitored Channels: {monitored_channels_count} (Lookback: {hours_back}h)\n\n"
         for item in digests:
             m = item["metadata"]
             s = item["summary"]
-            plain_text += f"==========================================================\n"
-            plain_text += f"Channel: {m.get('channel_name')} | Category: {m.get('category')}\n"
+            r = item.get("ranking") if isinstance(item.get("ranking"), dict) else {}
+            r_num = r.get("rank")
+            why_txt = str(r.get("why_selected") or "").strip()
+
+            plain_text += "==========================================================\n"
+            rank_prefix = f"[#{r_num}] " if (r_num and (len(digests) > 1 or is_capped)) else ""
+            plain_text += f"{rank_prefix}Channel: {m.get('channel_name')} | Category: {m.get('category')}\n"
             plain_text += f"Title: {m.get('title')}\n"
             plain_text += f"Link: {m.get('url')}\n"
+            if why_txt:
+                plain_text += f"Why: {why_txt}\n"
             if s.get("one_line_hook"):
                 plain_text += f"Hook: {s.get('one_line_hook')}\n"
             plain_text += "Essential Insights:\n"
@@ -467,6 +588,13 @@ class EmailSender:
                 plain_text += f"Key Moment: {m_ts} {m_note}\n"
                 if m_sec is not None:
                     plain_text += f"Direct Moment Link: {m_url}\n"
+            plain_text += "\n"
+
+        if skipped_videos:
+            plain_text += "----------------------------------------------------------\n"
+            plain_text += f"Also Published ({len(skipped_videos)} not summarized):\n"
+            for sv in skipped_videos:
+                plain_text += f"  - [{sv.get('channel_name')}] {sv.get('title')} — {sv.get('url')}\n"
             plain_text += "\n"
 
         plain_text += "\nSent automatically by YouTube Insight Digest."

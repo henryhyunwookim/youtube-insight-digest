@@ -93,6 +93,19 @@ GCS_BUCKET_NAME: str = os.getenv(
     f"{GCP_PROJECT_ID}-monitor-data" if GCP_PROJECT_ID else "youtube-insight-data"
 )
 
+# Shared Cloud User Profile in GCS (strictly read-only at runtime; zero local profile file).
+# Aligns with daily-executive-digest and linkedin-post-ghostwriter bucket/blob conventions.
+GCS_PROFILE_BUCKET: str = (
+    os.getenv("GCS_PROFILE_BUCKET")
+    or os.getenv("GCS_LINKEDIN_BUCKET")
+    or (f"{GCP_PROJECT_ID}-linkedin-memory" if GCP_PROJECT_ID else "")
+).strip()
+GCS_PROFILE_BLOB: str = (
+    os.getenv("GCS_PROFILE_BLOB")
+    or os.getenv("GCS_LINKEDIN_MEMORY_BLOB")
+    or "linkedin-ghostwriter/profile_memory.json"
+).strip()
+
 
 # ===========================================================================
 # 2. Secret Manager Resolution (Fast Multi-Mode with In-Memory Caching)
@@ -318,4 +331,24 @@ MAX_VIDEO_DURATION_SECONDS: int = int(os.getenv("MAX_VIDEO_DURATION_SECONDS", "3
 # Maximum characters passed to Gemini for transcript synthesis.
 # 60,000 characters covers ~1 hour of spoken dialogue (~9,000-10,000 words).
 DEFAULT_MAX_TRANSCRIPT_CHARS: int = int(os.getenv("MAX_TRANSCRIPT_CHARS", "60000"))
+
+# ===========================================================================
+# 8. Holistic Ranking & Digest Volume Controls
+# ===========================================================================
+# Optional explicit env override for max videos summarized per digest (0 = unlimited).
+# When unset, the cloud profile's digest_preferences.youtube_digest.max_videos_per_digest applies (default: 5).
+_MAX_DIGEST_VIDEOS_RAW: str | None = os.getenv("MAX_DIGEST_VIDEOS")
+MAX_DIGEST_VIDEOS_ENV: int | None = (
+    int(_MAX_DIGEST_VIDEOS_RAW.strip())
+    if _MAX_DIGEST_VIDEOS_RAW is not None and _MAX_DIGEST_VIDEOS_RAW.strip() != ""
+    else None
+)
+DEFAULT_MAX_DIGEST_VIDEOS: int = MAX_DIGEST_VIDEOS_ENV if MAX_DIGEST_VIDEOS_ENV is not None else 5
+
+# Max characters of cleaned transcript/description excerpt passed per candidate during holistic ranking.
+MAX_RANKING_EXCERPT_CHARS: int = int(os.getenv("MAX_RANKING_EXCERPT_CHARS", "2500"))
+
+# Maximum number of duration-valid candidates that pre-fetch transcripts during burst triage.
+# Overflow candidates still enter the holistic ranking prompt with full watch-page metadata.
+MAX_TRANSCRIPT_TRIAGE_CANDIDATES: int = int(os.getenv("MAX_TRANSCRIPT_TRIAGE_CANDIDATES", "12"))
 

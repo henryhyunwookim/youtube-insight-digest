@@ -10,10 +10,13 @@ Purpose:
 
 from __future__ import annotations
 
+import json
 import re
 import urllib.request
 from typing import Any
 from youtube_transcript_api import YouTubeTranscriptApi, TranscriptsDisabled, NoTranscriptFound
+
+from src.config import MAX_RANKING_EXCERPT_CHARS
 
 
 # Common sponsor keywords, promotion blocks, and filler phrases
@@ -49,10 +52,119 @@ def parse_iso8601_duration(duration_str: str) -> float:
     return float(hours * 3600 + minutes * 60 + seconds)
 
 
-def get_video_duration_seconds(video_id: str) -> float | None:
+def _extract_json_object_after(html: str, marker: str) -> dict[str, Any] | None:
     """
-    Rapidly determines the duration of a YouTube video in seconds before fetching transcripts.
-    Inspects <meta itemprop="duration"> or approxDurationMs from the public video page.
+    Safely parses the first JSON object following `marker` in an HTML document using
+    `json.JSONDecoder.raw_decode` so nested braces and escaped strings are handled cleanly.
+    """
+    idx = html.find(marker)
+    if idx < 0:
+        return None
+    brace_idx = html.find("{", idx + len(marker))
+    if brace_idx < 0:
+        return None
+    try:
+        obj, _ = json.JSONDecoder().raw_decode(html, brace_idx)
+        return obj if isinstance(obj, dict) else None
+    except Exception:
+        return None
+
+
+def parse_watch_page_metadata(html: str, video_id: str | None = None) -> dict[str, Any]:
+    """
+    Extracts video duration, view count, description, and keywords from raw YouTube
+    watch-page HTML without consuming YouTube Data API quota.
+    """
+    duration_seconds: float | None = None
+    view_count: int | None = None
+    short_description: str = ""
+    keywords: list[str] = []
+
+    if not html:
+        return {
+            "duration_seconds": None,
+            "view_count": None,
+            "short_description": "",
+            "keywords": [],
+        }
+
+    # 1. Primary extraction from ytInitialPlayerResponse.videoDetails (scoped to target video)
+    player_resp: dict[str, Any] | None = None
+    for marker in (
+        "var ytInitialPlayerResponse =",
+        'window["ytInitialPlayerResponse"] =',
+        "ytInitialPlayerResponse =",
+    ):
+        player_resp = _extract_json_object_after(html, marker)
+        if player_resp:
+            break
+
+    video_details = player_resp.get("videoDetails") if isinstance(player_resp, dict) else None
+    if isinstance(video_details, dict):
+        parsed_vid = str(video_details.get("videoId") or "").strip()
+        if not video_id or not parsed_vid or parsed_vid == video_id:
+            len_raw = video_details.get("lengthSeconds")
+            if len_raw is not None:
+                try:
+                    sec = float(len_raw)
+                    if sec > 0:
+                        duration_seconds = sec
+                except (TypeError, ValueError):
+                    pass
+
+            views_raw = video_details.get("viewCount")
+            if views_raw is not None:
+                try:
+                    vc = int(str(views_raw).replace(",", "").strip())
+                    if vc >= 0:
+                        view_count = vc
+                except (TypeError, ValueError):
+                    pass
+
+            desc_raw = video_details.get("shortDescription")
+            if isinstance(desc_raw, str):
+                short_description = desc_raw.strip()
+
+            kw_raw = video_details.get("keywords")
+            if isinstance(kw_raw, list):
+                keywords = [str(k).strip() for k in kw_raw if str(k).strip()][:10]
+
+    # 2. Fallback duration checks (<meta itemprop="duration"> and approxDurationMs)
+    if duration_seconds is None:
+        m = re.search(r'itemprop="duration"\s+content="([^"]+)"', html)
+        if m:
+            sec = parse_iso8601_duration(m.group(1))
+            if sec > 0:
+                duration_seconds = sec
+
+    if duration_seconds is None:
+        m2 = re.search(r'[\'"]approxDurationMs[\'"]:\s*[\'"]?(\d+)[\'"]?', html)
+        if m2:
+            sec = float(m2.group(1)) / 1000.0
+            if sec > 0:
+                duration_seconds = sec
+
+    # 3. Fallback view count check (<meta itemprop="interactionCount" / "userInteractionCount">)
+    if view_count is None:
+        m_views = re.search(r'itemprop="(?:userI|i)nteractionCount"\s+content="(\d+)"', html)
+        if m_views:
+            try:
+                view_count = int(m_views.group(1))
+            except ValueError:
+                pass
+
+    return {
+        "duration_seconds": duration_seconds,
+        "view_count": view_count,
+        "short_description": short_description,
+        "keywords": keywords,
+    }
+
+
+def fetch_video_page_metadata(video_id: str) -> dict[str, Any]:
+    """
+    Fetches the public YouTube watch page once and extracts duration, view count,
+    short description, and keywords for pre-flight gating and holistic ranking.
     """
     url = f"https://www.youtube.com/watch?v={video_id}"
     req = urllib.request.Request(
@@ -69,24 +181,74 @@ def get_video_duration_seconds(video_id: str) -> float | None:
     try:
         with urllib.request.urlopen(req, timeout=8) as response:
             html = response.read().decode("utf-8", errors="ignore")
-
-            # 1. Check itemprop="duration" content="PT...S"
-            m = re.search(r'itemprop="duration"\s+content="([^"]+)"', html)
-            if m:
-                sec = parse_iso8601_duration(m.group(1))
-                if sec > 0:
-                    return sec
-
-            # 2. Check "approxDurationMs":"..." in ytInitialPlayerResponse
-            m2 = re.search(r'[\'"]approxDurationMs[\'"]:\s*[\'"]?(\d+)[\'"]?', html)
-            if m2:
-                sec = float(m2.group(1)) / 1000.0
-                if sec > 0:
-                    return sec
+            return parse_watch_page_metadata(html, video_id=video_id)
     except Exception:
-        pass
+        return {
+            "duration_seconds": None,
+            "view_count": None,
+            "short_description": "",
+            "keywords": [],
+        }
 
-    return None
+
+def get_video_duration_seconds(video_id: str) -> float | None:
+    """
+    Rapidly determines the duration of a YouTube video in seconds before fetching transcripts.
+    Delegates to `fetch_video_page_metadata` for backward compatibility.
+    """
+    return fetch_video_page_metadata(video_id).get("duration_seconds")
+
+
+def _snap_word_boundary(text: str, max_len: int) -> str:
+    """Truncates text cleanly to at most `max_len` characters on a word boundary."""
+    if len(text) <= max_len:
+        return text.strip()
+    cut = text[:max_len]
+    last_space = cut.rfind(" ")
+    if last_space > int(max_len * 0.65):
+        cut = cut[:last_space]
+    return cut.strip()
+
+
+def build_ranking_excerpt(
+    transcript_data: dict[str, Any] | None,
+    description: str = "",
+    max_chars: int = MAX_RANKING_EXCERPT_CHARS,
+) -> str:
+    """
+    Builds a compact hybrid content excerpt for holistic video ranking.
+
+    When a transcript is available and exceeds `max_chars`, takes a dual-slice excerpt
+    (opening thesis + mid-talk core substance around the 42% mark) so the ranker can
+    evaluate actual insight density rather than relying only on introductory banter.
+    """
+    if max_chars <= 0:
+        return ""
+
+    has_transcript = bool(transcript_data and transcript_data.get("has_transcript"))
+    if has_transcript and transcript_data:
+        raw_text = str(transcript_data.get("text") or "")
+        cleaned = clean_transcript_text(raw_text)
+        if len(cleaned) <= max_chars:
+            return cleaned
+
+        separator = " [...] "
+        budget = max(200, max_chars - len(separator))
+        open_budget = budget // 2
+        mid_budget = budget - open_budget
+
+        opening = _snap_word_boundary(cleaned, open_budget)
+
+        mid_start = max(len(opening), int(len(cleaned) * 0.42))
+        if mid_start < len(cleaned) and cleaned[mid_start] != " ":
+            next_space = cleaned.find(" ", mid_start, min(len(cleaned), mid_start + 25))
+            if next_space > 0:
+                mid_start = next_space + 1
+
+        middle = _snap_word_boundary(cleaned[mid_start:], mid_budget)
+        return f"{opening}{separator}{middle}" if middle else opening
+
+    return _snap_word_boundary(clean_transcript_text(description or ""), max_chars)
 
 
 def clean_transcript_text(text: str) -> str:
@@ -244,13 +406,26 @@ def fetch_video_transcript(video_id: str) -> dict[str, Any]:
             "timestamped_text": full_timestamped,
             "language": getattr(transcript, "language_code", "unknown"),
             "is_generated": getattr(transcript, "is_generated", False),
-            "duration_estimate_minutes": round(max_time / 60.0, 1)
+            "duration_estimate_minutes": round(max_time / 60.0, 1),
+            "ip_blocked": False,
         }
 
     except (TranscriptsDisabled, NoTranscriptFound):
         print(f"[Transcript] No subtitles/transcripts available for video {video_id}.")
+        ip_blocked = False
     except Exception as exc:
-        print(f"[Transcript] Notice: Could not extract transcript for video {video_id}: {exc}")
+        err_name = type(exc).__name__
+        err_msg = str(exc)
+        ip_blocked = (
+            err_name in ("IpBlocked", "RequestBlocked")
+            or "blocking requests from your ip" in err_msg.lower()
+            or "too many requests" in err_msg.lower()
+        )
+        if ip_blocked:
+            print(f"[Transcript] Notice: YouTube rate-limited/blocked transcript requests ({err_name}) for {video_id}.")
+        else:
+            first_line = err_msg.splitlines()[0] if err_msg else err_name
+            print(f"[Transcript] Notice: Could not extract transcript for video {video_id}: {first_line}")
 
     return {
         "has_transcript": False,
@@ -258,5 +433,6 @@ def fetch_video_transcript(video_id: str) -> dict[str, Any]:
         "timestamped_text": "",
         "language": "none",
         "is_generated": False,
-        "duration_estimate_minutes": 0.0
+        "duration_estimate_minutes": 0.0,
+        "ip_blocked": ip_blocked,
     }

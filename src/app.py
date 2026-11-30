@@ -6,9 +6,9 @@ Purpose:
     cron jobs, or external webhooks).
 
 Endpoints:
-    - POST /: Triggers the YouTube intelligence pipeline. Accepts query parameter `?hours=N`
-              or JSON payload `{"hours": N, "dry_run": bool}`.
-    - GET /: Health check / manual invocation endpoint supporting `?hours=N`.
+    - POST /: Triggers the YouTube intelligence pipeline. Accepts query parameters `?hours=N&max_videos=M&dry_run=bool`
+              or JSON payload `{"hours": N, "max_videos": M, "dry_run": bool}`.
+    - GET /: Health check / manual invocation endpoint supporting `?hours=N&max_videos=M&dry_run=bool`.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ def trigger_digest() -> tuple[Response, int]:
     try:
         hours: int = request.args.get("hours", default=24, type=int)
         dry_run: bool = request.args.get("dry_run", default=False, type=lambda v: str(v).lower() in ("true", "1"))
+        max_videos: int | None = request.args.get("max_videos", default=None, type=int)
 
         if request.is_json:
             data = request.get_json(silent=True)
@@ -37,12 +38,15 @@ def trigger_digest() -> tuple[Response, int]:
                     hours = int(data["hours"])
                 if "dry_run" in data:
                     dry_run = bool(data["dry_run"])
+                if "max_videos" in data and data["max_videos"] is not None:
+                    max_videos = int(data["max_videos"])
 
-        print(f"[WebService] Trigger received: lookback={hours}h, dry_run={dry_run}")
+        print(f"[WebService] Trigger received: lookback={hours}h, dry_run={dry_run}, max_videos={max_videos}")
         result: dict[str, Any] = run_pipeline(
             hours_back=hours,
             dry_run=dry_run,
-            trigger_source="cloud_http"
+            trigger_source="cloud_http",
+            max_videos=max_videos,
         )
 
         if result.get("success"):
