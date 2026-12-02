@@ -67,7 +67,7 @@ This repository is architected for zero-setup execution across multiple workstat
 
 ## 🌟 Key Highlights
 
-- **Holistic Top-5 Curation & Hybrid Triage**: Prevents email overload on high-volume days by capping full briefings to the **Top 5** videos (configurable). In a single watch-page fetch per candidate (zero YouTube API quota), the pipeline extracts engagement velocity (`views_per_hour`), `keywords`, and `duration`, caches transcripts gently (burst-capped at 12 candidates with an automatic IP-block circuit breaker), and runs **one holistic comparative Gemini ranking call** grounded in your shared Google Cloud profile (`profile_memory.json`), cross-channel trends, insight density, and channel diversity. Each Top-5 card displays a compact `#1`–`#5` badge and crisp one-line `Why #N` note, while remaining eligible videos appear in a compact 1-line **Also Published** link list at the bottom.
+- **Holistic Top-3 Curation & Hybrid Triage**: Prevents email overload on high-volume days by capping full briefings to the **Top 3** videos (configurable). In a single watch-page fetch per candidate (zero YouTube API quota), the pipeline extracts engagement velocity (`views_per_hour`), `keywords`, and `duration`, caches transcripts gently (burst-capped at 12 candidates with an automatic IP-block circuit breaker), and runs **one holistic comparative Gemini ranking call** grounded in your shared Google Cloud profile (`profile_memory.json`), cross-channel trends, insight density, and channel diversity. Each Top-3 card displays a compact `#1`–`#3` badge and crisp one-line `Why #N` note, while remaining eligible videos appear in a compact 1-line **Also Published** link list at the bottom.
 - **YouTube Shorts & Teasers Excluded (< 1 Minute)**: Scheduled and local digests automatically exclude videos shorter than 60 seconds (Shorts, teaser clips, and promo snippets) via pre-flight duration gating (`MIN_VIDEO_DURATION_SECONDS=60`) and dedicated regular video channel feeds (`/videos`). This completely eliminates fragile network route probing and consent page stalls while ensuring all full-length technical talks and deep dives are reliably captured.
 - **Dynamic Zero-Downtime Channel Sync**: Channels can be added, disabled, or updated dynamically in Google Cloud Storage. Cloud Run picks up changes immediately without needing container rebuilds or redeployments.
 - **Crystal-Clear, Context-Rich Briefings**: Unlike generic summaries that produce cryptic bullet points, the Gemini intelligence engine explains the *problem context*, *how the solution works*, and *concrete findings* so you fully grasp the lessons without watching the video.
@@ -97,12 +97,12 @@ flowchart TD
 
     SCAN_CHANNELS --> FILTER_DURATION["Watch-Page Metadata & Pre-Flight Duration Gate (1m-60m, Views/hr, Keywords)"]
     FILTER_DURATION --> EXTRACT_TRANSCRIPT["Fetch & Cache Multi-Language Transcripts (Burst-Capped at 12 + IP-Block Circuit Breaker) + Dual-Slice Excerpts"]
-    EXTRACT_TRANSCRIPT --> HOLISTIC_RANK["Holistic Comparative Gemini Ranking (Profile + Insights + Trends + Diversity -> Top 5)"]
-    HOLISTIC_RANK --> GEMINI_SYNTH["Synthesize Deep Briefings for Top 5 Only (Reuse Cached Transcripts)"]
+    EXTRACT_TRANSCRIPT --> HOLISTIC_RANK["Holistic Comparative Gemini Ranking (Profile + Insights + Trends + Diversity -> Top 3)"]
+    HOLISTIC_RANK --> GEMINI_SYNTH["Synthesize Deep Briefings for Top 3 Only (Reuse Cached Transcripts)"]
 
     GEMINI_SYNTH --> DISPATCH_DECISION{"Execution Mode"}
-    DISPATCH_DECISION -- "Dry-Run" --> PREVIEW_OUT["Write HTML Preview to OS Temp Dir (Top 5 + Also Published)"]
-    DISPATCH_DECISION -- "Live Run" --> GMAIL_SEND["Dispatch HTML Digest via Gmail API (Top 5 + Also Published)"]
+    DISPATCH_DECISION -- "Dry-Run" --> PREVIEW_OUT["Write HTML Preview to OS Temp Dir (Top 3 + Also Published)"]
+    DISPATCH_DECISION -- "Live Run" --> GMAIL_SEND["Dispatch HTML Digest via Gmail API (Top 3 + Also Published)"]
 
     GMAIL_SEND --> SAVE_STATE["Persist All Scanned Video IDs to GCS (state.json)"]
     PREVIEW_OUT --> AUDIT_LOG["Record Decoupled Audit Log<br/>(GCS: run_log.json + stdout)"]
@@ -114,11 +114,11 @@ flowchart TD
 
 ## 🏛️ Technical & Architectural Decisions
 
-- **Two-Stage Hybrid Triage & Holistic Top-5 Curation (Cloud-Only Profile)**:
-  - *Decision*: Before synthesizing full briefings, extract engagement/content signals (`duration`, `viewCount`, `views_per_hour`, `shortDescription`, `keywords`) from the existing watch-page duration GET, fetch and cache transcripts gently (burst-capped at 12 with an IP-block circuit breaker), and run one holistic comparative Gemini call grounded in the shared cloud profile (`gs://<project-id>-linkedin-memory/linkedin-ghostwriter/profile_memory.json`) to select at most 5 videos (`MAX_DIGEST_VIDEOS=5`).
+- **Two-Stage Hybrid Triage & Holistic Top-3 Curation (Cloud-Only Profile)**:
+  - *Decision*: Before synthesizing full briefings, extract engagement/content signals (`duration`, `viewCount`, `views_per_hour`, `shortDescription`, `keywords`) from the existing watch-page duration GET, fetch and cache transcripts gently (burst-capped at 12 with an IP-block circuit breaker), and run one holistic comparative Gemini call grounded in the shared cloud profile (`gs://<project-id>-linkedin-memory/linkedin-ghostwriter/profile_memory.json`) to select at most 3 videos (`MAX_DIGEST_VIDEOS=3`).
   - *Context & Motivation*: Conference channels such as `@aiDotEngineer` and `@awsdevelopers` can publish 15–30+ videos in 24 hours. Summarizing every video floods the inbox, multiplies LLM token usage, and risks exceeding Cloud Run's 300-second timeout.
-  - *Rationale & Alternatives Considered*: Metadata-only ranking misses real technical substance behind clickbait titles, whereas summarizing every video before ranking wastes tokens and risks timeouts. Hybrid triage with cached dual-slice transcript excerpts (opening + mid-talk) gives Gemini true insight visibility while capping full synthesis strictly to the Top 5—and reusing the shared cloud profile avoids local profile duplication across `youtube-insight-digest`, `daily-executive-digest`, and `linkedin-post-ghostwriter`.
-  - *Consequences & Impact*: Digest size stays focused (Top 5 cards with concise `Why #N` notes + a compact `Also Published` link list), Cloud Run finishes comfortably within timeout on burst days, and skipped candidates are marked processed so future runs stay fresh.
+  - *Rationale & Alternatives Considered*: Metadata-only ranking misses real technical substance behind clickbait titles, whereas summarizing every video before ranking wastes tokens and risks timeouts. Hybrid triage with cached dual-slice transcript excerpts (opening + mid-talk) gives Gemini true insight visibility while capping full synthesis strictly to the Top 3—and reusing the shared cloud profile avoids local profile duplication across `youtube-insight-digest`, `daily-executive-digest`, and `linkedin-post-ghostwriter`.
+  - *Consequences & Impact*: Digest size stays focused (Top 3 cards with concise `Why #N` notes + a compact `Also Published` link list), Cloud Run finishes comfortably within timeout on burst days, and skipped candidates are marked processed so future runs stay fresh.
 
 - **Duration-Based Shorts & Teaser Filtering (< 1 Minute Cutoff)**:
   - *Decision*: Exclude YouTube Shorts and teaser clips via a deterministic duration floor (`MIN_VIDEO_DURATION_SECONDS = 60`) combined with scraping regular channel feeds (`/videos`) rather than probing dynamic HTTP `/shorts/{id}` endpoints.
@@ -300,7 +300,7 @@ Once synchronized, local credentials can be deleted from the workspace to mainta
 | `MIN_VIDEO_DURATION_SECONDS` | `60` | Minimum video duration in seconds; filters out Shorts and teasers (< 1 min) |
 | `MAX_VIDEO_DURATION_SECONDS` | `3600` | Upper video duration limit (1 hour cap) |
 | `MAX_TRANSCRIPT_CHARS` | `60000` | Transcript character ceiling passed to Gemini |
-| `MAX_DIGEST_VIDEOS` | Cloud profile `max_videos_per_digest` (default `5`) | Maximum top-ranked videos summarized per digest (`0` = unlimited) |
+| `MAX_DIGEST_VIDEOS` | Cloud profile `max_videos_per_digest` (default `3`) | Maximum top-ranked videos summarized per digest (`0` = unlimited) |
 | `MAX_RANKING_EXCERPT_CHARS` | `2500` | Dual-slice transcript/description excerpt ceiling per candidate during holistic ranking |
 | `MAX_TRANSCRIPT_TRIAGE_CANDIDATES` | `12` | Burst cap on paced transcript pre-fetches during triage (overflow candidates rank via metadata) |
 
@@ -346,8 +346,8 @@ py -3.11 -m src.main --hours 48
 
 ### Custom Maximum Videos Cap
 ```bash
-# Limit digest to Top 3 ranked videos (or --max-videos 0 for unlimited)
-py -3.11 -m src.main --max-videos 3 --dry-run
+# Override default Top-3 cap (e.g., Top 5 videos, or --max-videos 0 for unlimited)
+py -3.11 -m src.main --max-videos 5 --dry-run
 ```
 
 ### Inspect Active Cloud User Profile
@@ -389,7 +389,7 @@ The container image contains **no baked-in secrets or tokens**; it securely reso
 
 ### Verification & Logs
 
-Both `GET /` and `POST /` execute the digest pipeline. They accept `hours`, `max_videos`, and `dry_run` query parameters; POST also accepts JSON such as `{"hours": 24, "max_videos": 5, "dry_run": true}`. JSON values override query parameters. A dry run skips email delivery and processed-state updates, but still uses YouTube/Gemini and writes execution logs.
+Both `GET /` and `POST /` execute the digest pipeline. They accept `hours`, `max_videos`, and `dry_run` query parameters; POST also accepts JSON such as `{"hours": 24, "max_videos": 3, "dry_run": true}`. JSON values override query parameters. A dry run skips email delivery and processed-state updates, but still uses YouTube/Gemini and writes execution logs.
 
 For a routing check without running a digest, use an authenticated `OPTIONS /` request. There is no dedicated `/health` endpoint. Inspect Cloud Run revision readiness and startup logs as well.
 
@@ -432,8 +432,8 @@ flowchart TD
    - Regex-based pruning removes recurring sponsor pitches (e.g., *NordVPN, Skillshare, Squarespace, Brilliant, BetterHelp*, promo codes, affiliate links), call-to-action clutter (*"smash that like button"*), and subtitle noise markers (`[Music]`, `[Applause]`).
 4. **Optimized Character Ceiling**:
    - Reduced the transcript truncation cap from 180,000 characters to **60,000 characters** (`DEFAULT_MAX_TRANSCRIPT_CHARS`), which comfortably encompasses an entire 60-minute technical talk while saving up to 66% in peak prompt token costs.
-5. **Holistic Top-5 Synthesis Capping & IP-Block Circuit Breaker**:
-   - Caps full Gemini briefing synthesis to the **Top 5** holistically ranked videos (`MAX_DIGEST_VIDEOS=5`) and caps triage transcript pre-fetches at 12 candidates (`MAX_TRANSCRIPT_TRIAGE_CANDIDATES=12`) with an automatic IP-block circuit breaker, dramatically cutting burst-day token usage and protecting Cloud Run latency.
+5. **Holistic Top-3 Synthesis Capping & IP-Block Circuit Breaker**:
+   - Caps full Gemini briefing synthesis to the **Top 3** holistically ranked videos (`MAX_DIGEST_VIDEOS=3`) and caps triage transcript pre-fetches at 12 candidates (`MAX_TRANSCRIPT_TRIAGE_CANDIDATES=12`) with an automatic IP-block circuit breaker, dramatically cutting burst-day token usage and protecting Cloud Run latency.
 
 ---
 
@@ -442,7 +442,7 @@ flowchart TD
 - **ADR-001: Pre-Transcription Duration Filtering**: Checking duration via public HTML headers before calling transcription endpoints prevents unneeded API calls and eliminates LLM consumption for shorts (< 1 min), trailers, and multi-hour live streams.
 - **ADR-002: Timestamp Downsampling into Paragraphs**: Grouping subtitles into 45–60 second intervals preserves temporal accuracy for key moment citations while delivering significantly better context to Gemini than fragmented 2-second subtitle chunks.
 - **ADR-003: Deterministic Regex Cleaning for Sponsor Blocks**: Eliminates sponsor advertisements before prompt submission, saving tokens and guaranteeing that Gemini does not inadvertently treat promotional offers as technical breakthroughs.
-- **ADR-004: Hybrid Triage & Holistic Top-N Comparative Ranking**: Extracting `viewCount`, `views_per_hour`, `shortDescription`, and `keywords` from the existing watch-page duration GET alongside cached dual-slice transcript excerpts (opening + mid-talk) enables a single comparative Gemini ranking call across all candidates before deep synthesis. This keeps Cloud Run well inside its 300s timeout during 20+ video conference bursts, cuts LLM synthesis cost to at most 5 videos, and lets Gemini catch cross-channel trend convergence and clickbait without consuming YouTube Data API quota.
+- **ADR-004: Hybrid Triage & Holistic Top-N Comparative Ranking**: Extracting `viewCount`, `views_per_hour`, `shortDescription`, and `keywords` from the existing watch-page duration GET alongside cached dual-slice transcript excerpts (opening + mid-talk) enables a single comparative Gemini ranking call across all candidates before deep synthesis. This keeps Cloud Run well inside its 300s timeout during 20+ video conference bursts, cuts LLM synthesis cost to at most 3 videos, and lets Gemini catch cross-channel trend convergence and clickbait without consuming YouTube Data API quota.
 - **ADR-005: Cloud-Only Shared User Profile Reuse**: Reading `gs://<project-id>-linkedin-memory/linkedin-ghostwriter/profile_memory.json` strictly read-only at runtime (with polluted-scrape sanitization and additive `digest_preferences`) eliminates duplicate local profile files and keeps personalization synchronized across `youtube-insight-digest`, `daily-executive-digest`, and `linkedin-post-ghostwriter`.
 
 ---

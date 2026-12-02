@@ -6,20 +6,20 @@ Purpose:
     1. Validates Google Gmail OAuth credentials and loads the shared cloud user profile.
     2. Scans configured YouTube channels via RSS feeds (with web fallback) for new uploads.
     3. Runs hybrid pre-flight triage (watch-page metadata, duration gating, and cached transcripts).
-    4. Holistically ranks all eligible videos via Gemini and selects up to Top N (default: 5).
+    4. Holistically ranks all eligible videos via Gemini and selects up to Top N (default: 3).
     5. Synthesizes deep executive briefings only for the selected Top N videos.
     6. Builds and delivers a responsive HTML email digest (with concise rationale & 'Also Published' links).
     7. Persists all scanned candidate video IDs to state.json to keep future digests fresh.
 
 CLI Usage:
-    # Standard daily run (default 24h lookback, Top 5 cap):
+    # Standard daily run (default 24h lookback, Top 3 cap):
     python -m src.main
 
     # Test run without sending email (saves preview to OS temp directory):
     python -m src.main --dry-run
 
     # Override maximum summarized videos (0 = unlimited):
-    python -m src.main --max-videos 3 --dry-run
+    python -m src.main --max-videos 5 --dry-run
 
     # Inspect active shared cloud user profile from GCS:
     python -m src.main --show-profile
@@ -610,7 +610,7 @@ def main() -> None:
         "--max-videos",
         type=int,
         default=None,
-        help="Maximum number of top-ranked videos to summarize per digest (0 = unlimited; defaults to cloud profile or 5)."
+        help="Maximum number of top-ranked videos to summarize per digest (0 = unlimited; defaults to cloud profile or 3)."
     )
     parser.add_argument(
         "--show-profile",

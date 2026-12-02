@@ -336,14 +336,14 @@ DEFAULT_MAX_TRANSCRIPT_CHARS: int = int(os.getenv("MAX_TRANSCRIPT_CHARS", "60000
 # 8. Holistic Ranking & Digest Volume Controls
 # ===========================================================================
 # Optional explicit env override for max videos summarized per digest (0 = unlimited).
-# When unset, the cloud profile's digest_preferences.youtube_digest.max_videos_per_digest applies (default: 5).
+# When unset, the cloud profile's digest_preferences.youtube_digest.max_videos_per_digest applies (default: 3).
 _MAX_DIGEST_VIDEOS_RAW: str | None = os.getenv("MAX_DIGEST_VIDEOS")
 MAX_DIGEST_VIDEOS_ENV: int | None = (
     int(_MAX_DIGEST_VIDEOS_RAW.strip())
     if _MAX_DIGEST_VIDEOS_RAW is not None and _MAX_DIGEST_VIDEOS_RAW.strip() != ""
     else None
 )
-DEFAULT_MAX_DIGEST_VIDEOS: int = MAX_DIGEST_VIDEOS_ENV if MAX_DIGEST_VIDEOS_ENV is not None else 5
+DEFAULT_MAX_DIGEST_VIDEOS: int = MAX_DIGEST_VIDEOS_ENV if MAX_DIGEST_VIDEOS_ENV is not None else 3
 
 # Max characters of cleaned transcript/description excerpt passed per candidate during holistic ranking.
 MAX_RANKING_EXCERPT_CHARS: int = int(os.getenv("MAX_RANKING_EXCERPT_CHARS", "2500"))

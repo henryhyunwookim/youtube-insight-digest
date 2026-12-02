@@ -5,7 +5,7 @@ Purpose:
     Uses a single comparative Google Gemini call to holistically evaluate and rank
     all eligible new videos against the user's cloud profile, real insight density
     (via hybrid transcript excerpts), trend & engagement momentum, and channel/topic
-    diversity—selecting at most `max_videos` (default: 5) for full briefing synthesis.
+    diversity—selecting at most `max_videos` (default: 3) for full briefing synthesis.
 """
 
 from __future__ import annotations
@@ -188,7 +188,7 @@ class VideoRanker:
         self,
         candidates: list[dict[str, Any]],
         user_profile: dict[str, Any] | None = None,
-        max_videos: int = 5,
+        max_videos: int = 3,
     ) -> dict[str, Any]:
         """
         Holistically evaluates `candidates` and returns up to `max_videos` top-ranked

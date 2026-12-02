@@ -288,7 +288,7 @@ def resolve_max_digest_videos(profile: dict[str, Any] | None, override: int | No
       1. Explicit runtime override (CLI `--max-videos` or HTTP `max_videos`; 0 = unlimited)
       2. Explicit `MAX_DIGEST_VIDEOS` environment variable (when set)
       3. Cloud profile's `ranking_preferences.max_videos_per_digest`
-      4. Hard default (`DEFAULT_MAX_DIGEST_VIDEOS` = 5)
+      4. Hard default (`DEFAULT_MAX_DIGEST_VIDEOS` = 3)
     """
     if override is not None:
         return max(0, int(override))
